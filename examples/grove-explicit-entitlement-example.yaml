@@ -1,0 +1,145 @@
+# Grove + TokenPool Integration Example (Explicit Entitlement Pattern)
+#
+# This example demonstrates the explicit entitlement pattern where:
+# 1. You create the TokenEntitlement resource directly
+# 2. The controller creates a lease pod and binds the entitlement
+# 3. The controller creates an API key secret when bound
+# 4. Your app pods reference the secret
+#
+# Secret naming: {entitlement-name}-api-key
+#
+# Note: Ensure the TokenEntitlement is created and bound (secret exists)
+# before deploying the PodCliqueSet.
+#
+# Usage:
+#   kubectl create namespace ai-workloads
+#   kubectl apply -f examples/grove-explicit-entitlement-example.yaml
+
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: grove-entitlement
+  namespace: ai-workloads
+spec:
+  tenantId: "grove-demo"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 300
+  resources:
+    tokensPerSecond: 500
+    kvCacheGiB: 8
+    concurrency: 10
+
+---
+apiVersion: grove.io/v1alpha1
+kind: PodCliqueSet
+metadata:
+  name: ai-service
+  namespace: ai-workloads
+spec:
+  replicas: 1
+  template:
+    cliques:
+      - name: backend
+        labels:
+          app: ai-service
+        spec:
+          replicas: 2
+          podSpec:
+            containers:
+              - name: app
+                image: python:3.11-slim
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    pip install --no-cache-dir openai fastapi uvicorn
+                    cat > /app.py <<'EOF'
+                    import os
+                    import openai
+                    from fastapi import FastAPI, HTTPException
+                    from pydantic import BaseModel
+
+                    app = FastAPI()
+                    client = openai.OpenAI(
+                        api_key=os.environ["API_KEY"],
+                        base_url=os.environ["BASE_URL"]
+                    )
+
+                    class Request(BaseModel):
+                        text: str
+                        max_tokens: int = 100
+
+                    @app.get("/health")
+                    def health():
+                        return {"status": "ok"}
+
+                    @app.post("/process")
+                    def process(req: Request):
+                        try:
+                            resp = client.chat.completions.create(
+                                model=os.environ["MODEL"],
+                                messages=[{"role": "user", "content": req.text}],
+                                max_tokens=req.max_tokens
+                            )
+                            return {"output": resp.choices[0].message.content}
+                        except Exception as e:
+                            raise HTTPException(status_code=500, detail=str(e))
+
+                    if __name__ == "__main__":
+                        import uvicorn
+                        uvicorn.run(app, host="0.0.0.0", port=8080)
+                    EOF
+                    python /app.py
+
+                env:
+                  - name: API_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        name: grove-entitlement-api-key
+                        key: api-key
+                  - name: MODEL
+                    value: "Qwen/Qwen3-8B"
+                  - name: BASE_URL
+                    value: "http://litellm-proxy:4000/v1"
+
+                ports:
+                  - containerPort: 8080
+
+                resources:
+                  requests:
+                    cpu: "100m"
+                    memory: "256Mi"
+                  limits:
+                    cpu: "500m"
+                    memory: "512Mi"
+
+                livenessProbe:
+                  httpGet:
+                    path: /health
+                    port: 8080
+                  initialDelaySeconds: 60
+                  periodSeconds: 30
+
+                readinessProbe:
+                  httpGet:
+                    path: /health
+                    port: 8080
+                  initialDelaySeconds: 30
+                  periodSeconds: 10
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-service
+  namespace: ai-workloads
+spec:
+  selector:
+    app: ai-service
+  ports:
+    - port: 8080
+      targetPort: 8080
+  type: ClusterIP

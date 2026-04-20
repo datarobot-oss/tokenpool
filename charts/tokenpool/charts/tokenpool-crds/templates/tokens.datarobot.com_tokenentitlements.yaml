@@ -1,0 +1,233 @@
+{{- if .Values.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    {{- if .Values.keep }}
+    "helm.sh/resource-policy": keep
+    {{- end }}
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: tokenentitlements.tokens.datarobot.com
+spec:
+  group: tokens.datarobot.com
+  names:
+    kind: TokenEntitlement
+    listKind: TokenEntitlementList
+    plural: tokenentitlements
+    singular: tokenentitlement
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - description: Tenant ID
+      jsonPath: .spec.tenantId
+      name: Tenant
+      type: string
+    - description: Referenced TokenPool
+      jsonPath: .spec.poolRef.name
+      name: Pool
+      type: string
+    - description: Service class
+      jsonPath: .spec.qos.serviceClass
+      name: Class
+      type: string
+    - description: Current entitlement phase
+      jsonPath: .status.phase
+      name: Phase
+      type: string
+    - description: Allocated tokens per second
+      jsonPath: .spec.resources.tokensPerSecond
+      name: Tokens/Sec
+      type: integer
+    - description: Max concurrent requests
+      jsonPath: .spec.resources.concurrency
+      name: Concurrency
+      type: integer
+    - description: Current in-flight requests
+      jsonPath: .status.runtimeState.inFlight
+      name: InFlight
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: TokenEntitlement is the Schema for the tokenentitlements API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TokenEntitlementSpec defines the desired state of TokenEntitlement
+            properties:
+              leaseInterval:
+                description: |-
+                  LeaseInterval specifies the time window during which this entitlement is active.
+                  If omitted, the entitlement is active immediately and does not expire.
+                properties:
+                  endTime:
+                    description: |-
+                      EndTime specifies when this entitlement expires.
+                      If omitted, the entitlement does not expire.
+                    format: date-time
+                    type: string
+                  startTime:
+                    description: |-
+                      StartTime specifies when this entitlement becomes active.
+                      If omitted, the entitlement is active immediately.
+                    format: date-time
+                    type: string
+                type: object
+              leasePodRef:
+                description: |-
+                  LeasePodRef references an existing pod that serves as the lease.
+                  If set, the controller will not create a new lease pod but will bind to
+                  this existing pod. Used for the implicit entitlement pattern where
+                  a lease pod with annotations triggers entitlement creation.
+                properties:
+                  name:
+                    description: Name of the pod that serves as the lease
+                    type: string
+                required:
+                - name
+                type: object
+              poolRef:
+                description: PoolRef references the TokenPool to allocate capacity
+                  from
+                properties:
+                  name:
+                    description: Name of the TokenPool resource
+                    type: string
+                type: object
+              qos:
+                description: |-
+                  QoS specifies quality of service parameters: service class and SLO target.
+                  These determine priority, throttling behavior, and performance expectations.
+                properties:
+                  serviceClass:
+                    default: guaranteed
+                    description: |-
+                      ServiceClass specifies the service tier for this entitlement.
+                      Determines priority, throttling behavior, and preemption rules.
+                    enum:
+                    - dedicated
+                    - guaranteed
+                    - elastic
+                    - spot
+                    type: string
+                  sloTargetMs:
+                    description: |-
+                      SLOTargetMs specifies the P99 latency target in milliseconds.
+                      Only tracked for guaranteed service class.
+                      Used by the priority formula: tighter SLO = higher priority.
+                      Default is 500ms for guaranteed class, not applied for spot.
+                    format: int32
+                    maximum: 60000
+                    minimum: 1
+                    type: integer
+                type: object
+              resources:
+                description: |-
+                  Resources specifies the baseline resource allocation for this entitlement.
+                  All fields have sensible defaults for single-user test scenarios.
+                properties:
+                  concurrency:
+                    default: 4
+                    description: |-
+                      Concurrency specifies the maximum number of concurrent requests
+                      allowed for this entitlement. Enforced by the auth service.
+                      Default (4) is reasonable for interactive testing.
+                    format: int32
+                    maximum: 1000
+                    minimum: 1
+                    type: integer
+                  kvCacheGiB:
+                    default: 2
+                    description: |-
+                      KvCacheGiB specifies the KV cache allocation in GiB.
+                      Default (2) supports 2-4 concurrent requests with 4K context on 8B model.
+                    format: int32
+                    maximum: 1000
+                    minimum: 1
+                    type: integer
+                  tokensPerSecond:
+                    default: 100
+                    description: |-
+                      TokensPerSecond specifies the token processing rate baseline.
+                      Default (100) supports 1-2 concurrent generations at ~50 tokens/sec each.
+                    format: int32
+                    maximum: 100000
+                    minimum: 1
+                    type: integer
+                type: object
+              tenantId:
+                description: TenantId identifies the tenant this entitlement belongs
+                  to
+                type: string
+            required:
+            - poolRef
+            - tenantId
+            type: object
+          status:
+            description: TokenEntitlementStatus defines the observed state of TokenEntitlement
+            properties:
+              apiKeySecretRef:
+                description: APIKeySecretRef references the Secret containing the
+                  LiteLLM API key
+                properties:
+                  key:
+                    description: Key in the Secret data
+                    type: string
+                  name:
+                    description: Name of the Secret
+                    type: string
+                type: object
+              leasePod:
+                description: LeasePod contains information about the pod serving this
+                  entitlement
+                properties:
+                  name:
+                    description: Name of the leased pod
+                    type: string
+                type: object
+              phase:
+                description: Phase indicates the current lifecycle phase of the entitlement
+                type: string
+              runtimeState:
+                description: |-
+                  RuntimeState contains runtime metrics from the auth service
+                  Synced periodically from Redis state
+                properties:
+                  inFlight:
+                    description: InFlight is the current number of in-flight requests
+                      for this entitlement
+                    format: int32
+                    type: integer
+                  lastSyncTime:
+                    description: LastSyncTime is the last time runtime state was synced
+                      from Redis
+                    format: date-time
+                    type: string
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

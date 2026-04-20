@@ -1,0 +1,6 @@
+apiVersion: v2
+name: tokenpool-litellm-config-manager
+description: Watches TokenPool resources and registers models with a LiteLLM gateway ConfigMap.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,101 @@
+# Real vLLM Backend for GPU-enabled local development
+#
+# Uses FP4-quantized Qwen3-8B for efficient inference.
+# Configured for high concurrency (max_num_seqs=16).
+#
+# Capacity annotations are used by TokenPool controller for admission control.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen3-8b-backend
+  namespace: token-factory
+  labels:
+    app: qwen3-8b-backend
+    model: qwen3-8b
+  annotations:
+    tokens.datarobot.com/tokens-per-second: "216"
+    tokens.datarobot.com/kv-cache-gib: "10"
+    tokens.datarobot.com/max-concurrent-requests: "16"
+    tokens.datarobot.com/default-slo-ms: "5000"
+    tokens.datarobot.com/model-name: "nvidia/Qwen3-8B-NVFP4"
+    tokens.datarobot.com/gpu-type: "nvidia-gb10"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qwen3-8b-backend
+  template:
+    metadata:
+      labels:
+        app: qwen3-8b-backend
+        model: qwen3-8b
+    spec:
+      imagePullSecrets:
+      - name: ngc-secret
+      containers:
+      - name: vllm
+        image: nvcr.io/nvidia/vllm:25.12.post1-py3
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: VLLM_ATTENTION_BACKEND
+          value: "FLASHINFER"
+        - name: VLLM_LOGGING_LEVEL
+          value: "INFO"
+        command:
+        - vllm
+        - serve
+        - nvidia/Qwen3-8B-NVFP4
+        args:
+        - --host=0.0.0.0
+        - --port=8000
+        - --max-model-len=16384
+        - --max-num-seqs=16
+        - --max-num-batched-tokens=4096
+        - --gpu-memory-utilization=0.70
+        - --disable-log-requests
+        - --enable-auto-tool-choice
+        - --tool-call-parser=hermes
+        resources:
+          requests:
+            memory: "12Gi"
+            cpu: "2"
+          limits:
+            memory: "16Gi"
+            cpu: "4"
+            nvidia.com/gpu: "1"
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 180
+          periodSeconds: 30
+          timeoutSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 300
+          periodSeconds: 60
+          timeoutSeconds: 10
+          failureThreshold: 5
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen3-8b-backend
+  namespace: token-factory
+  labels:
+    app: qwen3-8b-backend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8000
+    targetPort: 8000
+    name: http
+  selector:
+    app: qwen3-8b-backend

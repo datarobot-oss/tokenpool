@@ -1,0 +1,13 @@
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenPool
+metadata:
+  name: qwen3-8b
+  namespace: default
+spec:
+  model: "Qwen/Qwen3-8B"
+  backendRef:
+    apiVersion: "apps/v1"
+    kind: "Deployment"
+    name: "qwen3-8b-backend"
+  autoscale: true       # Enable automatic scaling
+  # minReplicas: 0     # Optional: set to 0 for scale-to-zero (default: 1)

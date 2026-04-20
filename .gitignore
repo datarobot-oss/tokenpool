@@ -1,0 +1,37 @@
+# Build artifacts
+bin/
+**/bin/**
+virtual-node-provider/virtual-node-provider
+tokenpool-auth-service/tokenpool-auth-service
+litellm-config-manager/litellm-config-manager
+cmd/manager/manager
+
+# Go
+*.test
+*.out
+coverage.*
+vendor/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local dev
+.env
+.env.local
+hack/local/.env
+charts/**/values.local.yaml
+charts/**/catalog/*.local.yaml
+
+# Logs
+*.log
+results/

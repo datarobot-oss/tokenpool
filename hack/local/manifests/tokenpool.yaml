@@ -1,0 +1,15 @@
+# TokenPool for local Kind development
+#
+# References the backend deployment (sim or real).
+# Capacity is derived from backend deployment annotations.
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenPool
+metadata:
+  name: qwen3-8b
+  namespace: token-factory
+spec:
+  model: "nvidia/Qwen3-8B-NVFP4"
+  backendRef:
+    name: qwen3-8b-backend
+    kind: Deployment

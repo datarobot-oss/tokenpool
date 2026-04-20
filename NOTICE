@@ -1,0 +1,7 @@
+tokenpool
+Copyright 2026 DataRobot, Inc.
+
+This product includes software developed at DataRobot, Inc. (https://www.datarobot.com/).
+
+Portions of this software are derived from the Kubernetes controller-runtime project
+(https://github.com/kubernetes-sigs/controller-runtime), licensed under Apache 2.0.

@@ -1,0 +1,31 @@
+apiVersion: v2
+name: tokenpool
+description: Kubernetes-native inference capacity management — pools, entitlements, admission control.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">= 1.28.0-0"
+keywords:
+  - llm
+  - inference
+  - capacity
+  - multi-tenant
+  - kubernetes
+sources:
+  - https://github.com/datarobot-oss/tokenpool
+dependencies:
+  - name: tokenpool-crds
+    version: 0.1.0
+    condition: tokenpool-crds.install
+  - name: tokenpool-controller
+    version: 0.1.0
+    condition: tokenpool-controller.enabled
+  - name: tokenpool-auth-service
+    version: 0.1.0
+    condition: tokenpool-auth-service.enabled
+  - name: tokenpool-virtual-node-provider
+    version: 0.1.0
+    condition: tokenpool-virtual-node-provider.enabled
+  - name: tokenpool-litellm-config-manager
+    version: 0.1.0
+    condition: tokenpool-litellm-config-manager.enabled

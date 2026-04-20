@@ -1,0 +1,332 @@
+# LiteLLM Stack for local Kind development
+# Deploys LiteLLM proxy with dynamic config manager and PostgreSQL database
+---
+# PostgreSQL Secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-db-secret
+  namespace: token-factory
+type: Opaque
+stringData:
+  POSTGRES_USER: litellm
+  POSTGRES_PASSWORD: litellm-test-password
+  POSTGRES_DB: token-factory-gateway
+  DATABASE_URL: postgresql://litellm:litellm-test-password@litellm-db:5432/token-factory-gateway
+
+---
+# PostgreSQL Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-db
+  namespace: token-factory
+  labels:
+    app: litellm-db
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-db
+  template:
+    metadata:
+      labels:
+        app: litellm-db
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5432
+          name: postgres
+        env:
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_USER
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_DB
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - litellm
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - litellm
+          initialDelaySeconds: 15
+          periodSeconds: 15
+
+---
+# PostgreSQL Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-db
+  namespace: token-factory
+  labels:
+    app: litellm-db
+    component: litellm
+spec:
+  selector:
+    app: litellm-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+    name: postgres
+  type: ClusterIP
+
+---
+# LiteLLM Config ConfigMap (populated by config manager)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: token-factory
+data:
+  config.yaml: |
+    model_list: []
+    general_settings:
+      master_key: "sk-test-master-key"
+      database_url: "os.environ/DATABASE_URL"
+      custom_auth: "tokenpool_auth.user_api_key_auth"
+      custom_auth_timeout: 2
+    litellm_settings:
+      drop_params: true
+      set_verbose: true
+      # Custom callback using proxy-only hooks (async_post_call_success_hook)
+      # These fire immediately, not batched like GenericAPILogger
+      callbacks: tokenpool_auth.tokenpool_callback
+
+---
+# LiteLLM Config Manager Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-config-manager
+  namespace: token-factory
+  labels:
+    app: litellm-config-manager
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-config-manager
+  template:
+    metadata:
+      labels:
+        app: litellm-config-manager
+    spec:
+      serviceAccountName: litellm-config-manager
+      containers:
+      - name: config-manager
+        image: localhost:5000/tokenpool-litellm-config-manager:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8081
+          name: metrics
+        env:
+        - name: LITELLM_CONFIG_MAP
+          value: "litellm-config"
+        - name: LITELLM_NAMESPACE
+          value: "token-factory"
+        - name: LITELLM_URL
+          value: "http://litellm-proxy:4000"
+        - name: LITELLM_MASTER_KEY
+          value: "sk-test-master-key"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8081
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+---
+# Service Account for Config Manager
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: litellm-config-manager
+  namespace: token-factory
+
+---
+# ClusterRole for Config Manager
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: litellm-config-manager
+rules:
+- apiGroups: ["tokens.datarobot.com"]
+  resources: ["tokenpools"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["dr-api-token"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+
+---
+# ClusterRoleBinding for Config Manager
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: litellm-config-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: litellm-config-manager
+subjects:
+- kind: ServiceAccount
+  name: litellm-config-manager
+  namespace: token-factory
+
+---
+# LiteLLM Proxy Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-proxy
+  namespace: token-factory
+  labels:
+    app: litellm-proxy
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-proxy
+  template:
+    metadata:
+      labels:
+        app: litellm-proxy
+    spec:
+      containers:
+      - name: litellm
+        image: localhost:5000/tokenpool-gateway:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 4000
+          name: http
+        env:
+        - name: LITELLM_LOG
+          value: "DEBUG"
+        - name: LITELLM_PORT
+          value: "4000"
+        - name: STORE_MODEL_IN_DB
+          value: "True"
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: DATABASE_URL
+        - name: LITELLM_MASTER_KEY
+          value: "sk-test-master-key"
+        - name: TOKENPOOL_AUTH_SERVICE_URL
+          value: "http://tokenpool-auth-service:8080"
+        - name: TOKENPOOL_AUTH_TIMEOUT
+          value: "2.0"
+        - name: REDIS_URL
+          value: "redis://redis:6379"
+        args:
+        - "--config"
+        - "/config/config.yaml"
+        - "--port"
+        - "4000"
+        - "--detailed_debug"
+        volumeMounts:
+        - name: combined-config
+          mountPath: /config
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: 1
+            memory: 1Gi
+        livenessProbe:
+          httpGet:
+            path: /health/liveliness
+            port: 4000
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health/readiness
+            port: 4000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+      volumes:
+      - name: combined-config
+        projected:
+          sources:
+          - configMap:
+              name: litellm-config
+          - configMap:
+              name: litellm-custom-auth
+
+---
+# LiteLLM Proxy Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-proxy
+  namespace: token-factory
+  labels:
+    app: litellm-proxy
+    component: litellm
+spec:
+  selector:
+    app: litellm-proxy
+  ports:
+  - port: 4000
+    targetPort: 4000
+    nodePort: 30400
+    name: http
+  type: NodePort

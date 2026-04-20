@@ -1,0 +1,225 @@
+# Example: Using Kubernetes HPA instead of built-in autoscaling
+# This approach uses standard Kubernetes HPA with custom metrics from TokenPool capacity
+
+---
+# TokenPool without built-in autoscaling
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenPool
+metadata:
+  name: qwen3-8b-hpa
+  namespace: default
+spec:
+  model: "Qwen/Qwen3-8B"
+  backendRef:
+    name: "qwen3-8b-backend"
+    kind: "Deployment"
+
+---
+# Backend Deployment with resource requests for HPA
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen3-8b-backend
+  namespace: default
+  annotations:
+    # Capacity information for TokenPool controller
+    tokens.datarobot.com/tokens-per-second: "1000"
+    tokens.datarobot.com/kv-cache-gib: "8"
+spec:
+  replicas: 1  # Initial replicas, will be managed by HPA
+  selector:
+    matchLabels:
+      app: qwen3-8b-backend
+  template:
+    metadata:
+      labels:
+        app: qwen3-8b-backend
+    spec:
+      containers:
+      - name: vllm
+        image: vllm/vllm-openai:latest
+        args:
+          - --model
+          - Qwen/Qwen3-8B
+          - --host
+          - "0.0.0.0"
+          - --port
+          - "8000"
+          - --gpu-memory-utilization
+          - "0.25"
+          - --max-model-len
+          - "4096"
+          - --dtype
+          - auto
+          - --trust-remote-code
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: CUDA_VISIBLE_DEVICES
+          value: "0"
+        - name: HF_HOME
+          value: "/tmp/huggingface"
+        resources:
+          requests:
+            nvidia.com/gpu: "0.25"
+            memory: "4Gi"
+            cpu: "1000m"
+          limits:
+            nvidia.com/gpu: "1"
+            memory: "8Gi"
+            cpu: "2000m"
+        volumeMounts:
+        - name: cache-volume
+          mountPath: /tmp/huggingface
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 60
+          periodSeconds: 30
+      volumes:
+      - name: cache-volume
+        emptyDir:
+          sizeLimit: 10Gi
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+
+---
+# Service for the backend
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen3-8b-backend-service
+  namespace: default
+spec:
+  selector:
+    app: qwen3-8b-backend
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+  type: ClusterIP
+
+---
+# ServiceMonitor for Prometheus metrics (optional, for custom metrics)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: qwen3-8b-metrics
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: qwen3-8b-backend
+  endpoints:
+  - port: http
+    path: /metrics
+    interval: 30s
+
+---
+# HPA using CPU utilization as a proxy for demand
+# Alternative: Use custom metrics based on TokenPool.spec.desiredCapacity
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: qwen3-8b-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: qwen3-8b-backend
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+  # Primary scaling based on CPU utilization
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  # Secondary scaling based on memory utilization
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  # Optional: Custom metrics based on TokenPool demand
+  # Requires custom metrics adapter (e.g., prometheus-adapter)
+  # - type: Object
+  #   object:
+  #     metric:
+  #       name: tokenpool_demand_ratio
+  #     target:
+  #       type: Value
+  #       value: "0.8"  # Scale when demand > 80% of current capacity
+  #     describedObject:
+  #       apiVersion: tokens.datarobot.com/v1alpha1
+  #       kind: TokenPool
+  #       name: qwen3-8b-hpa
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Pods
+        value: 2
+        periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Pods
+        value: 1
+        periodSeconds: 60
+
+---
+# Example entitlements that will drive demand
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: tenant-a-hpa
+  namespace: default
+spec:
+  tenantId: "tenant-a"
+  poolRef:
+    name: "qwen3-8b-hpa"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 400
+  resources:
+    tokensPerSecond: 300
+    kvCacheGiB: 3
+    concurrency: 8
+  leaseInterval:
+    startTime: "2024-12-16T09:00:00Z"
+    endTime: "2024-12-16T20:00:00Z"
+
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: tenant-b-hpa
+  namespace: default
+spec:
+  tenantId: "tenant-b"
+  poolRef:
+    name: "qwen3-8b-hpa"
+  qos:
+    serviceClass: spot
+  resources:
+    tokensPerSecond: 400
+    kvCacheGiB: 4
+    concurrency: 10
+  leaseInterval:
+    startTime: "2024-12-16T10:00:00Z"
+    endTime: "2024-12-16T18:00:00Z"

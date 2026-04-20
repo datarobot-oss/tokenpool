@@ -1,0 +1,104 @@
+# TokenPool Auth Service for local Kind development
+apiVersion: v1
+kind: Secret
+metadata:
+  name: auth-service-secrets
+  namespace: token-factory
+type: Opaque
+stringData:
+  hmac-secret: "test-secret-key-for-functional-testing"
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tokenpool-auth-service
+  namespace: token-factory
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tokenpool-auth-reader
+rules:
+- apiGroups: ["tokens.datarobot.com"]
+  resources: ["tokenentitlements", "tokenpools"]
+  verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tokenpool-auth-reader-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tokenpool-auth-reader
+subjects:
+- kind: ServiceAccount
+  name: tokenpool-auth-service
+  namespace: token-factory
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tokenpool-auth-service
+  namespace: token-factory
+  labels:
+    app: tokenpool-auth-service
+    component: auth-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: tokenpool-auth-service
+  template:
+    metadata:
+      labels:
+        app: tokenpool-auth-service
+    spec:
+      serviceAccountName: tokenpool-auth-service
+      containers:
+      - name: auth-service
+        image: localhost:5000/tokenpool-auth-service:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: HMAC_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: auth-service-secrets
+              key: hmac-secret
+        - name: REDIS_URL
+          value: "redis://redis:6379"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tokenpool-auth-service
+  namespace: token-factory
+  labels:
+    app: tokenpool-auth-service
+spec:
+  selector:
+    app: tokenpool-auth-service
+  ports:
+  - port: 8080
+    targetPort: 8080
+    name: http

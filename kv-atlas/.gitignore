@@ -1,0 +1,3 @@
+benchmark-results/**
+fixture-results/**
+.ruff_cache/**

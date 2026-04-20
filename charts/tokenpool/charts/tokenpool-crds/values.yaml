@@ -1,0 +1,8 @@
+## Install the CRDs as part of this release. Disable if a platform team manages
+## CRDs out-of-band via a GitOps pipeline.
+install: true
+
+## When true, CRDs are retained on `helm uninstall` via the
+## `helm.sh/resource-policy: keep` annotation. This prevents cascade-deletion
+## of existing TokenPool / TokenEntitlement resources during operator upgrades.
+keep: true

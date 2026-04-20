@@ -1,0 +1,10 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "tokenpool-auth-service.fullname" . }}
+  labels:
+    {{- include "tokenpool-auth-service.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["tokens.datarobot.com"]
+    resources: ["tokenpools", "tokenentitlements"]
+    verbs: ["get", "list", "watch"]

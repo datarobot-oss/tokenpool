@@ -1,0 +1,67 @@
+replicaCount: 1
+
+image:
+  registry: localhost:5000
+  repository: tokenpool-controller
+  tag: ""                # falls back to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+## Leader election lets multiple replicas coordinate reconciliation. For a
+## single replica this can be disabled to avoid holding a lease unnecessarily.
+leaderElect: true
+
+## Optional Redis URL for cross-replica runtime-state sync. When empty, the
+## controller runs without it (single-replica mode).
+redisURL: ""
+
+resources:
+  requests: { cpu: 10m, memory: 128Mi }
+  limits:   { cpu: 500m, memory: 512Mi }
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations: {}
+commonLabels: {}
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 8081
+  initialDelaySeconds: 15
+  periodSeconds: 20
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 8081
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+metrics:
+  port: 8080

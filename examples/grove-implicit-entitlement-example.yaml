@@ -1,0 +1,131 @@
+# Grove + TokenPool: Implicit Per-Replica Entitlements
+#
+# Each replica gets its own entitlement. App pods discover their secret via init container
+# using the Kubernetes API directly (no kubectl required).
+#
+# Flow:
+# 1. Lease pod annotations trigger entitlement creation
+# 2. Grove's InOrder startup ensures secret exists before app clique starts
+# 3. Init container queries API to find lease pod name, then fetches secret
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-service-sa
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ai-service-reader
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]  # Only get, not list - more secure
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ai-service-reader
+subjects:
+  - kind: ServiceAccount
+    name: ai-service-sa
+roleRef:
+  kind: Role
+  name: ai-service-reader
+  apiGroup: rbac.authorization.k8s.io
+
+---
+apiVersion: grove.io/v1alpha1
+kind: PodCliqueSet
+metadata:
+  name: ai-service
+spec:
+  replicas: 2
+  template:
+    cliqueStartupType: CliqueStartupTypeInOrder
+    cliques:
+      - name: lease
+        labels:
+          app: ai-service-lease
+        annotations:
+          tokens.datarobot.com/create-entitlement: "true"
+          tokens.datarobot.com/tenant-id: "demo"
+          tokens.datarobot.com/pool: "qwen3-8b"
+          tokens.datarobot.com/service-class: "guaranteed"
+        spec:
+          roleName: lease
+          replicas: 1
+          podSpec:
+            containers:
+              - name: lease
+                image: registry.k8s.io/pause:3.9
+                resources:
+                  requests:
+                    ai.datarobot.com/tokens-per-second: "50"
+                    ai.datarobot.com/kv-cache-gib: "1"
+                  limits:
+                    ai.datarobot.com/tokens-per-second: "50"
+                    ai.datarobot.com/kv-cache-gib: "1"
+            nodeSelector:
+              tokens.datarobot.com/pool-node: qwen3-8b
+            tolerations:
+              - key: tokens.datarobot.com/tokenpool
+                operator: Equal
+                value: qwen3-8b
+                effect: NoSchedule
+
+      - name: app
+        labels:
+          app: ai-service
+        spec:
+          roleName: app
+          replicas: 1
+          podSpec:
+            serviceAccountName: ai-service-sa
+            initContainers:
+              - name: get-api-key
+                image: busybox:1.36
+                command: ["sh", "-c"]
+                args:
+                  - |
+                    K=https://kubernetes.default.svc/api/v1/namespaces/$NS
+                    H="Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+                    IDX=$(echo $POD_NAME | sed 's/.*-\([0-9]*\)-app-.*/\1/')
+                    wget -qO /tmp/pods --no-check-certificate --header "$H" "$K/pods?labelSelector=app=ai-service-lease"
+                    LEASE=$(grep -o '"name": *"ai-service-'$IDX'-lease-[^"]*"' /tmp/pods | head -1 | sed 's/.*"\(ai-service[^"]*\)".*/\1/')
+                    # Get secret name from lease pod annotation (set by controller)
+                    wget -qO /tmp/lease --no-check-certificate --header "$H" "$K/pods/$LEASE"
+                    SECRET=$(grep -o '"tokens.datarobot.com/api-key-secret": *"[^"]*"' /tmp/lease | sed 's/.*"\([^"]*\)"$/\1/')
+                    # Fallback to convention if annotation not yet set
+                    [ -z "$SECRET" ] && SECRET="${LEASE}-entitlement-api-key"
+                    until wget -qO /tmp/secret --no-check-certificate --header "$H" "$K/secrets/$SECRET" && \
+                      grep -o '"api-key": *"[^"]*"' /tmp/secret | sed 's/.*"\([^"]*\)"$/\1/' | base64 -d > /shared/api-key && \
+                      [ -s /shared/api-key ]; do sleep 1; done
+                env:
+                  - name: POD_NAME
+                    valueFrom:
+                      fieldRef:
+                        fieldPath: metadata.name
+                  - name: NS
+                    valueFrom:
+                      fieldRef:
+                        fieldPath: metadata.namespace
+                volumeMounts:
+                  - name: shared
+                    mountPath: /shared
+            containers:
+              - name: app
+                image: busybox:1.36
+                command: ["sh", "-c", "echo \"API_KEY=$(cat /shared/api-key)\"; sleep infinity"]
+                volumeMounts:
+                  - name: shared
+                    mountPath: /shared
+            volumes:
+              - name: shared
+                emptyDir: {}

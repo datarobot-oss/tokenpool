@@ -1,0 +1,347 @@
+# Complete LiteLLM Deployment with Dynamic Configuration Management
+# This deployment includes:
+# - PostgreSQL Database for LiteLLM
+# - LiteLLM Proxy Server
+# - Dynamic Configuration Manager
+# - Ingress for External Access (optional)
+---
+# PostgreSQL Secret
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-db-secret
+  namespace: default
+type: Opaque
+stringData:
+  POSTGRES_USER: litellm
+  POSTGRES_PASSWORD: litellm-password  # Change in production
+  POSTGRES_DB: litellm
+  DATABASE_URL: postgresql://litellm:litellm-password@litellm-db:5432/litellm
+
+---
+# PostgreSQL Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-db
+  namespace: default
+  labels:
+    app: litellm-db
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-db
+  template:
+    metadata:
+      labels:
+        app: litellm-db
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 5432
+          name: postgres
+        env:
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_USER
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_PASSWORD
+        - name: POSTGRES_DB
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: POSTGRES_DB
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - litellm
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - litellm
+          initialDelaySeconds: 15
+          periodSeconds: 15
+
+---
+# PostgreSQL Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-db
+  namespace: default
+  labels:
+    app: litellm-db
+    component: litellm
+spec:
+  selector:
+    app: litellm-db
+  ports:
+  - port: 5432
+    targetPort: 5432
+    name: postgres
+  type: ClusterIP
+
+---
+# ConfigMap for LiteLLM initial configuration (will be updated by config manager)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: default
+data:
+  config.yaml: |
+    model_list: []
+    general_settings:
+      master_key: "sk-your-master-key"  # Change in production
+      database_url: "os.environ/DATABASE_URL"
+    litellm_settings:
+      drop_params: true
+      set_verbose: true
+
+---
+# LiteLLM Proxy Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-proxy
+  namespace: default
+  labels:
+    app: litellm-proxy
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-proxy
+  template:
+    metadata:
+      labels:
+        app: litellm-proxy
+    spec:
+      containers:
+      - name: litellm
+        image: ghcr.io/berriai/litellm:main-stable
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 4000
+          name: http
+        env:
+        - name: LITELLM_LOG
+          value: "DEBUG"
+        - name: LITELLM_PORT
+          value: "4000"
+        - name: STORE_MODEL_IN_DB
+          value: "True"
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: litellm-db-secret
+              key: DATABASE_URL
+        - name: LITELLM_MASTER_KEY
+          value: "sk-your-master-key"  # Change in production
+        args:
+        - "--config"
+        - "/config/config.yaml"
+        - "--port"
+        - "4000"
+        - "--detailed_debug"
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: 1
+            memory: 1Gi
+        livenessProbe:
+          httpGet:
+            path: /health/liveliness
+            port: 4000
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health/readiness
+            port: 4000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+      volumes:
+      - name: config
+        configMap:
+          name: litellm-config
+
+---
+# LiteLLM Proxy Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-proxy
+  namespace: default
+  labels:
+    app: litellm-proxy
+    component: litellm
+spec:
+  selector:
+    app: litellm-proxy
+  ports:
+  - port: 4000
+    targetPort: 4000
+    name: http
+  type: ClusterIP
+
+---
+# LiteLLM Configuration Manager Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-config-manager
+  namespace: default
+  labels:
+    app: litellm-config-manager
+    component: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: litellm-config-manager
+  template:
+    metadata:
+      labels:
+        app: litellm-config-manager
+    spec:
+      serviceAccountName: litellm-config-manager
+      containers:
+      - name: config-manager
+        image: localhost:5000/tokenpool-litellm-config-manager:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8081
+          name: metrics
+        env:
+        - name: LITELLM_CONFIG_MAP
+          value: "litellm-config"
+        - name: LITELLM_NAMESPACE
+          value: "default"
+        - name: LITELLM_URL
+          value: "http://litellm-proxy:4000"
+        - name: LITELLM_MASTER_KEY
+          value: "sk-your-master-key"  # Change in production
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8081
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+---
+# Service Account for Config Manager
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: litellm-config-manager
+  namespace: default
+
+---
+# ClusterRole for Config Manager
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: litellm-config-manager
+rules:
+- apiGroups: ["tokens.datarobot.com"]
+  resources: ["tokenpools"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+
+---
+# ClusterRoleBinding for Config Manager
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: litellm-config-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: litellm-config-manager
+subjects:
+- kind: ServiceAccount
+  name: litellm-config-manager
+  namespace: default
+
+---
+# Ingress for External Access (Optional)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: litellm-proxy-ingress
+  namespace: default
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - api.example.com  # Replace with your domain
+    secretName: litellm-tls
+  rules:
+  - host: api.example.com  # Replace with your domain
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: litellm-proxy
+            port:
+              number: 4000

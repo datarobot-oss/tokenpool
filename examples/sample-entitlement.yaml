@@ -1,0 +1,19 @@
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: test-entitlement
+  namespace: default
+spec:
+  tenantId: "tenant-123"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 500
+  resources:
+    tokensPerSecond: 500
+    kvCacheGiB: 4
+    concurrency: 10
+  leaseInterval:
+    startTime: "2024-12-16T10:00:00Z"
+    endTime: "2024-12-16T18:00:00Z"

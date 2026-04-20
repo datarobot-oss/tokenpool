@@ -1,0 +1,487 @@
+# Tiltfile for Token Factory local development
+
+load('ext://helm_remote', 'helm_remote')
+load('ext://helm_resource', 'helm_resource', 'helm_repo')
+load('ext://namespace', 'namespace_create')
+load('ext://secret', 'secret_from_dict', 'secret_yaml_registry')
+
+allow_k8s_contexts('kubernetes-admin@kubernetes')
+
+# ------------ Load .env ------------ #
+def load_dotenv(filepath):
+    if not os.path.exists(filepath):
+        return
+    content = str(read_file(filepath))
+    for line in content.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if '=' in line:
+            key, value = line.split('=', 1)
+            key = key.strip()
+            value = value.strip()
+            if not os.getenv(key):
+                os.environ[key] = value
+
+load_dotenv('.env')
+
+# ------------ GPU Auto-Detection ------------ #
+def has_nvidia_gpu():
+    """Check if NVIDIA GPU is available on the host."""
+    result = local('command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 && echo "true" || echo "false"', echo_off=True)
+    return str(result).strip() == "true"
+
+HAS_GPU = has_nvidia_gpu()
+if HAS_GPU:
+    print("🔥 NVIDIA GPU detected - GPU features available")
+else:
+    print("💻 No NVIDIA GPU detected - using CPU-only mode")
+
+# ------------ Variables ------------ #
+
+# Backend selection: auto-detect if not explicitly set
+USE_REAL_VLLM_ENV = os.getenv('USE_REAL_VLLM', '')
+if USE_REAL_VLLM_ENV != '':
+    USE_REAL_VLLM = bool(USE_REAL_VLLM_ENV == "true")
+else:
+    USE_REAL_VLLM = HAS_GPU  # Auto-detect: use real vLLM if GPU present
+
+# Catalog mode: skip Tilt-managed backend/tokenpool, use kubectl-applied catalog entries instead
+TILT_SKIP_CATALOG = bool(os.getenv('TILT_SKIP_CATALOG', "false") == "true")
+
+# NVIDIA Operators
+TILT_INSTALL_GPU_OPERATOR = bool(os.getenv('TILT_INSTALL_GPU_OPERATOR', "false") == "true")
+TILT_INSTALL_NIM_OPERATOR = bool(os.getenv('TILT_INSTALL_NIM_OPERATOR', "false") == "true")
+TILT_INSTALL_DYNAMO_OPERATOR = bool(os.getenv('TILT_INSTALL_DYNAMO_OPERATOR', "false") == "true")
+TILT_INSTALL_KAI_SCHEDULER = bool(os.getenv('TILT_INSTALL_KAI_SCHEDULER', "false") == "true")
+TILT_INSTALL_GROVE_OPERATOR = bool(os.getenv('TILT_INSTALL_GROVE_OPERATOR', "false") == "true")
+
+# Networking & RDMA (for kubeadm multi-node clusters)
+TILT_INSTALL_FLANNEL = bool(os.getenv('TILT_INSTALL_FLANNEL', "false") == "true")
+TILT_INSTALL_NETWORK_OPERATOR = bool(os.getenv('TILT_INSTALL_NETWORK_OPERATOR', "false") == "true")
+NETWORK_OPERATOR_VERSION = os.getenv('NETWORK_OPERATOR_VERSION', '26.1.0')
+
+# NGC API Keys - NIM and Dynamo require separate keys with different org access
+# NIM: requires nim/meta organization access
+# Dynamo: requires nvidia/ai-dynamo repositories access
+NGC_API_KEY = os.getenv('NGC_API_KEY', '')
+DYNAMO_NGC_API_KEY = os.getenv('DYNAMO_NGC_API_KEY', NGC_API_KEY)  # Falls back to NGC_API_KEY
+HF_TOKEN = os.getenv('HF_TOKEN', '')
+DATAROBOT_API_TOKEN = os.getenv('DATAROBOT_API_TOKEN', '')
+
+GPU_OPERATOR_VERSION = os.getenv('GPU_OPERATOR_VERSION', '25.10.1')
+NIM_OPERATOR_VERSION = os.getenv('NIM_OPERATOR_VERSION', '3.0.2')
+DYNAMO_OPERATOR_VERSION = os.getenv('DYNAMO_OPERATOR_VERSION', '0.8.1')
+KAI_SCHEDULER_VERSION = os.getenv('KAI_SCHEDULER_VERSION', 'v0.12.10')
+GROVE_OPERATOR_VERSION = os.getenv('GROVE_OPERATOR_VERSION', '0.1.0-alpha.5')
+
+# Local image registry for non-Kind clusters (e.g. kubeadm)
+# Set to host:port (e.g. "169.254.224.99:5000") to push/pull images via a local registry
+LOCAL_REGISTRY = os.getenv('LOCAL_REGISTRY', '')
+
+# Namespace for Token Factory components (default: token-factory)
+TOKEN_FACTORY_NAMESPACE = os.getenv('TOKEN_FACTORY_NAMESPACE', 'token-factory')
+
+# Manifest overrides for cluster-specific configurations (e.g. kubeadm dual GB10)
+TILT_BACKEND_MANIFEST = os.getenv('TILT_BACKEND_MANIFEST', '')
+TILT_TOKENPOOL_MANIFEST = os.getenv('TILT_TOKENPOOL_MANIFEST', '')
+
+# ------------ Utility Functions ------------ #
+def is_valid_ngc_key(key, placeholder='your-nim-ngc-api-key-here'):
+    """Check if NGC API key is valid (not empty and not a placeholder)."""
+    return key and key != '' and key != placeholder
+
+def install_ngc_secrets_to_namespace(namespace, api_key=""):
+    """Install NGC image pull and API secrets for operators."""
+    if api_key == "":
+        api_key = NGC_API_KEY
+
+    # NGC Docker registry secret for image pulling
+    k8s_yaml(
+        secret_yaml_registry("ngc-secret", namespace=namespace, flags_dict={
+            'docker-server': 'nvcr.io',
+            'docker-username': '$oauthtoken',
+            'docker-email': 'unused',
+            'docker-password': api_key
+        })
+    )
+
+    # NGC API key secret for model pulling
+    k8s_yaml(secret_from_dict("ngc-api-secret", namespace=namespace, inputs={
+        'NGC_API_KEY': api_key
+    }))
+
+    # Optional: Hugging Face token secret if provided
+    if HF_TOKEN and HF_TOKEN != '':
+        k8s_yaml(secret_from_dict("hf-api-secret", namespace=namespace, inputs={
+            'HF_TOKEN': HF_TOKEN
+        }))
+
+print("""
+Token Factory Local Dev Settings:
+---------------------------------
+TOKEN_FACTORY_NAMESPACE: %s
+HAS_GPU: %s
+USE_REAL_VLLM: %s (auto-detected: %s)
+TILT_SKIP_CATALOG: %s
+LOCAL_REGISTRY: %s
+TILT_INSTALL_GPU_OPERATOR: %s
+TILT_INSTALL_NIM_OPERATOR: %s
+TILT_INSTALL_DYNAMO_OPERATOR: %s
+TILT_INSTALL_KAI_SCHEDULER: %s
+TILT_INSTALL_GROVE_OPERATOR: %s
+TILT_INSTALL_FLANNEL: %s
+TILT_INSTALL_NETWORK_OPERATOR: %s
+""" % (TOKEN_FACTORY_NAMESPACE, HAS_GPU, USE_REAL_VLLM, USE_REAL_VLLM_ENV == '',
+       TILT_SKIP_CATALOG,
+       LOCAL_REGISTRY if LOCAL_REGISTRY else "(none - using Kind image loading)",
+       TILT_INSTALL_GPU_OPERATOR, TILT_INSTALL_NIM_OPERATOR,
+       TILT_INSTALL_DYNAMO_OPERATOR, TILT_INSTALL_KAI_SCHEDULER,
+       TILT_INSTALL_GROVE_OPERATOR,
+       TILT_INSTALL_FLANNEL, TILT_INSTALL_NETWORK_OPERATOR))
+
+# ------------ Namespaces ------------ #
+namespace_create(TOKEN_FACTORY_NAMESPACE)  # Custom namespace for Token Factory components
+
+# Install NGC secrets to namespace for pulling vLLM images
+if is_valid_ngc_key(NGC_API_KEY):
+    install_ngc_secrets_to_namespace(TOKEN_FACTORY_NAMESPACE)
+
+# DataRobot API token secret for gateway-type TokenPools (third-party models via DR LLM Gateway)
+if DATAROBOT_API_TOKEN and DATAROBOT_API_TOKEN != 'your-datarobot-api-token-here':
+    k8s_yaml(secret_from_dict("dr-api-token", namespace=TOKEN_FACTORY_NAMESPACE, inputs={
+        'token': DATAROBOT_API_TOKEN
+    }))
+
+# Install Dynamo NGC secret for pulling ai-dynamo images (requires separate org access)
+if is_valid_ngc_key(DYNAMO_NGC_API_KEY, 'your-dynamo-ngc-api-key-here'):
+    k8s_yaml(
+        secret_yaml_registry("dynamo-ngc-secret", namespace=TOKEN_FACTORY_NAMESPACE, flags_dict={
+            'docker-server': 'nvcr.io',
+            'docker-username': '$oauthtoken',
+            'docker-email': 'unused',
+            'docker-password': DYNAMO_NGC_API_KEY
+        })
+    )
+
+# ------------ Core Infrastructure ------------ #
+
+# Redis
+k8s_yaml('manifests/redis.yaml')
+k8s_resource('redis', labels=["infrastructure"], port_forwards=['6379:6379'])
+
+# ------------ Image Registry ------------ #
+# For Kind clusters, Tilt auto-detects and uses `kind load docker-image`.
+# For kubeadm clusters, set LOCAL_REGISTRY to a local registry (e.g. "169.254.224.99:5000").
+if LOCAL_REGISTRY:
+    default_registry(LOCAL_REGISTRY)
+
+# ------------ Build Token Factory Images ------------ #
+# Note: Go binaries require recompilation, so live_update with just sync() doesn't work.
+
+# Token Pool Auth Service
+docker_build(
+    'localhost:5000/tokenpool-auth-service',
+    context='../../tokenpool-auth-service',
+    dockerfile='../../tokenpool-auth-service/Dockerfile',
+)
+
+# Token Factory Controller
+docker_build(
+    'localhost:5000/tokenpool-controller',
+    context='../..',
+    dockerfile='../../Dockerfile',
+)
+
+# Virtual Node Provider - creates virtual nodes for TokenPools
+docker_build(
+    'localhost:5000/tokenpool-virtual-node-provider',
+    context='../../virtual-node-provider',
+    dockerfile='../../virtual-node-provider/Dockerfile',
+)
+
+# LiteLLM Config Manager - watches TokenPools and registers models with LiteLLM
+docker_build(
+    'localhost:5000/tokenpool-litellm-config-manager',
+    context='../../litellm-config-manager',
+    dockerfile='../../litellm-config-manager/Dockerfile',
+)
+
+# LiteLLM Gateway - pre-built image, just tag and push to registry
+custom_build(
+    'localhost:5000/tokenpool-gateway',
+    'docker tag localhost:5000/tokenpool-gateway:latest $EXPECTED_REF',
+    deps=[],
+    skips_local_docker=False,
+)
+
+# ------------ Deploy Token Factory Stack ------------ #
+
+# CRDs (from canonical location)
+k8s_yaml('../../config/crd/bases/tokens.datarobot.com_tokenpools.yaml')
+k8s_yaml('../../config/crd/bases/tokens.datarobot.com_tokenentitlements.yaml')
+k8s_yaml('../../config/crd/bases/tokens.datarobot.com_inferenceworkloads.yaml')
+
+# Controller RBAC - ClusterRole from canonical, leader election from canonical
+k8s_yaml('../../config/rbac/role.yaml')
+k8s_yaml('../../config/rbac/leader_election_role.yaml')
+k8s_yaml('../../config/rbac/leader_election_role_binding.yaml')
+
+# Controller Manager (local manifest with token-factory namespace and LiteLLM env vars)
+k8s_yaml('manifests/controller-manager.yaml')
+k8s_resource('controller-manager', labels=["token-factory"],
+             resource_deps=['redis'])
+
+# Virtual Node Provider (kube-system namespace - manages cluster-scoped Node resources)
+k8s_yaml('manifests/virtual-node-provider.yaml')
+k8s_resource('virtual-node-provider', labels=["token-factory"],
+             resource_deps=['controller-manager'])
+
+# Auth Service (local dev version)
+k8s_yaml('manifests/tokenpool-auth.yaml')
+k8s_resource('tokenpool-auth-service', labels=["token-factory"],
+             resource_deps=['redis'], port_forwards=['8080:8080'])
+
+# ------------ vLLM Backend (simulator or real) ------------ #
+
+if TILT_SKIP_CATALOG:
+    print("📂 Catalog mode: skipping Tilt-managed backend and tokenpool")
+    print("   Apply catalog entries with: kubectl apply -f charts/token-factory/catalog/<entry>.local.yaml -n token-factory")
+elif TILT_BACKEND_MANIFEST:
+    print("📦 Using custom backend manifest: %s" % TILT_BACKEND_MANIFEST)
+    k8s_yaml(TILT_BACKEND_MANIFEST)
+elif USE_REAL_VLLM:
+    # Validate NGC API key is set for pulling nvcr.io/nvidia/vllm image
+    if not is_valid_ngc_key(NGC_API_KEY):
+        fail("""
+NGC_API_KEY must be set in .env file to use real vLLM backend.
+The vLLM image (nvcr.io/nvidia/vllm) requires NGC credentials.
+
+Options:
+  1. Set NGC_API_KEY in hack/kind/.env (get key from https://ngc.nvidia.com/setup/api-key)
+  2. Force simulator mode by setting USE_REAL_VLLM=false in .env
+""")
+    print("📦 Using real vLLM backend (GPU mode)")
+    k8s_yaml('manifests/vllm-backend.yaml')
+else:
+    print("🎭 Using llm-d-inference-sim (mock vLLM)")
+    k8s_yaml('manifests/simulator-backend.yaml')
+
+if not TILT_SKIP_CATALOG:
+    TILT_BACKEND_RESOURCE = os.getenv('TILT_BACKEND_RESOURCE', 'qwen3-8b-backend')
+    if not TILT_BACKEND_MANIFEST:
+        k8s_resource(TILT_BACKEND_RESOURCE, labels=["backends"], port_forwards=['8000:8000'])
+
+# ------------ LiteLLM Stack ------------ #
+
+# Generate ConfigMap for LiteLLM custom auth Python modules
+local_resource(
+    'litellm-custom-auth-configmap',
+    cmd='kubectl create configmap litellm-custom-auth ' +
+        '--from-file=tokenpool_auth.py=../../litellm-auth/tokenpool_auth.py ' +
+        '--from-file=tokenpool_core.py=../../litellm-auth/tokenpool_core.py ' +
+        '--namespace=' + TOKEN_FACTORY_NAMESPACE + ' ' +
+        '--dry-run=client -o yaml | kubectl apply -f -',
+    deps=['../../litellm-auth/tokenpool_auth.py', '../../litellm-auth/tokenpool_core.py'],
+    labels=["litellm"]
+)
+
+k8s_yaml('manifests/litellm.yaml')
+k8s_resource('litellm-db', labels=["litellm"])
+k8s_resource('litellm-proxy', labels=["litellm"],
+             resource_deps=['litellm-db', 'tokenpool-auth-service', 'litellm-custom-auth-configmap'],
+             port_forwards=['4000:4000'])
+k8s_resource('litellm-config-manager', labels=["litellm"],
+             resource_deps=['litellm-proxy'])
+
+# ------------ TokenPool ------------ #
+
+if not TILT_SKIP_CATALOG:
+    k8s_yaml(TILT_TOKENPOOL_MANIFEST if TILT_TOKENPOOL_MANIFEST else 'manifests/tokenpool.yaml')
+
+# ------------ NVIDIA Operators (Optional) ------------ #
+
+if TILT_INSTALL_GPU_OPERATOR or TILT_INSTALL_NIM_OPERATOR or TILT_INSTALL_DYNAMO_OPERATOR:
+    helm_repo("nvidia", "https://helm.ngc.nvidia.com/nvidia")
+
+if TILT_INSTALL_GPU_OPERATOR:
+    if not HAS_GPU:
+        print("⚠️  WARNING: GPU Operator enabled but no GPU detected - may fail")
+    namespace_create("gpu-operator")
+
+    # Pre-label non-GPU nodes to prevent GPU operator daemonsets from scheduling there.
+    # The GPU operator uses nvidia.com/gpu.deploy.* labels (set by NFD) to control where
+    # daemonsets run. In Kind clusters, NFD incorrectly labels all nodes as GPU-capable
+    # because they can see host PCI devices. We disable deployment on nodes without
+    # the nvidia.com/gpu.worker label (set in kind-config.yaml for actual GPU nodes).
+    local('''
+        for node in $(kubectl get nodes -o name); do
+            if ! kubectl get $node -o jsonpath='{.metadata.labels.nvidia\\.com/gpu\\.worker}' 2>/dev/null | grep -q "true"; then
+                echo "Disabling GPU operator on $node (no nvidia.com/gpu.worker label)"
+                kubectl label $node \
+                    nvidia.com/gpu.deploy.container-toolkit=false \
+                    nvidia.com/gpu.deploy.device-plugin=false \
+                    nvidia.com/gpu.deploy.dcgm-exporter=false \
+                    nvidia.com/gpu.deploy.gpu-feature-discovery=false \
+                    nvidia.com/gpu.deploy.operator-validator=false \
+                    nvidia.com/gpu.deploy.dcgm=false \
+                    --overwrite 2>/dev/null || true
+            fi
+        done
+    ''')
+
+    helm_remote("gpu-operator", namespace="gpu-operator",
+                repo_url="https://helm.ngc.nvidia.com/nvidia",
+                version=GPU_OPERATOR_VERSION,
+                set=[
+                    "driver.enabled=false",
+                    "toolkit.enabled=true",
+                    "nodeFeatureDiscovery.enabled=true",
+                ])
+
+if TILT_INSTALL_NIM_OPERATOR:
+    print("Installing NVIDIA NIM Operator v" + NIM_OPERATOR_VERSION)
+
+    if not HAS_GPU:
+        print("⚠️  WARNING: NIM Operator enabled but no GPU detected - will not function")
+
+    # Validate NGC API key
+    if not is_valid_ngc_key(NGC_API_KEY):
+        fail("NGC_API_KEY must be set in .env file to enable NIM operator. Get your API key from: https://ngc.nvidia.com/setup/api-key")
+
+    namespace_create("nim-operator")
+    namespace_create("nim-service")
+
+    # Install NGC secrets to nim-service namespace
+    install_ngc_secrets_to_namespace("nim-service")
+
+    helm_remote("k8s-nim-operator", namespace="nim-operator",
+                repo_url="https://helm.ngc.nvidia.com/nvidia",
+                version=NIM_OPERATOR_VERSION)
+
+    print("✅ NIM operator installed with NGC secrets in nim-service namespace")
+
+if TILT_INSTALL_DYNAMO_OPERATOR:
+    print("Installing NVIDIA Dynamo Operator v" + DYNAMO_OPERATOR_VERSION)
+
+    if not HAS_GPU:
+        print("⚠️  WARNING: Dynamo Operator enabled but no GPU detected - will not function")
+
+    # Validate Dynamo NGC API key
+    if not is_valid_ngc_key(DYNAMO_NGC_API_KEY, 'your-dynamo-ngc-api-key-here'):
+        fail("DYNAMO_NGC_API_KEY must be set in .env file to enable Dynamo operator. Get your API key from: https://ngc.nvidia.com/setup/api-key")
+
+    namespace_create("dynamo-system")
+
+    # Install NGC secrets to dynamo-system namespace using Dynamo-specific API key
+    install_ngc_secrets_to_namespace("dynamo-system", DYNAMO_NGC_API_KEY)
+
+    # Download and extract Dynamo CRDs (version-specific directory to avoid stale cache)
+    local("test -d /tmp/dynamo-crds-" + DYNAMO_OPERATOR_VERSION + " || " +
+          "(helm fetch https://helm.ngc.nvidia.com/nvidia/ai-dynamo/charts/dynamo-crds-" + DYNAMO_OPERATOR_VERSION + ".tgz -d /tmp && " +
+          "cd /tmp && tar -xzf dynamo-crds-" + DYNAMO_OPERATOR_VERSION + ".tgz && " +
+          "mv dynamo-crds dynamo-crds-" + DYNAMO_OPERATOR_VERSION + ")")
+
+    # Install Dynamo CRDs
+    k8s_yaml(helm(
+        "/tmp/dynamo-crds-" + DYNAMO_OPERATOR_VERSION,
+        name="dynamo-crds",
+        namespace="default"
+    ))
+
+    # Download and extract Dynamo platform chart (version-specific directory to avoid stale cache)
+    local("test -d /tmp/dynamo-platform-" + DYNAMO_OPERATOR_VERSION + " || " +
+          "(helm fetch https://helm.ngc.nvidia.com/nvidia/ai-dynamo/charts/dynamo-platform-" + DYNAMO_OPERATOR_VERSION + ".tgz -d /tmp && " +
+          "cd /tmp && tar -xzf dynamo-platform-" + DYNAMO_OPERATOR_VERSION + ".tgz && " +
+          "mv dynamo-platform dynamo-platform-" + DYNAMO_OPERATOR_VERSION + ")")
+
+    # Install Dynamo platform
+    k8s_yaml(helm(
+        "/tmp/dynamo-platform-" + DYNAMO_OPERATOR_VERSION,
+        name="dynamo-platform",
+        namespace="dynamo-system",
+        set=[
+            "dynamo-operator.namespaceRestriction.enabled=false",
+            # Override kube-rbac-proxy image: gcr.io/kubebuilder images were removed on 2025-03-18
+            # https://github.com/kubernetes-sigs/kubebuilder/discussions/3907
+            "dynamo-operator.controllerManager.kubeRbacProxy.image.repository=registry.k8s.io/kubebuilder/kube-rbac-proxy",
+            "dynamo-operator.controllerManager.kubeRbacProxy.image.tag=v0.15.0",
+        ]
+    ))
+
+    print("✅ Dynamo operator v" + DYNAMO_OPERATOR_VERSION + " installed with NGC secrets in dynamo-system namespace")
+
+if TILT_INSTALL_KAI_SCHEDULER:
+    namespace_create("kai-scheduler")
+    # Clean up any leftover pre-install hook jobs from previous failed installs
+    local("kubectl delete job crd-upgrader -n kai-scheduler --ignore-not-found 2>/dev/null || true")
+    helm_resource("kai-scheduler",
+                  chart="oci://ghcr.io/nvidia/kai-scheduler/kai-scheduler",
+                  flags=["--version=" + KAI_SCHEDULER_VERSION, "--create-namespace"],
+                  namespace="kai-scheduler")
+
+if TILT_INSTALL_GROVE_OPERATOR:
+    if not TILT_INSTALL_KAI_SCHEDULER:
+        fail("""
+Grove Operator requires K-AI Scheduler but TILT_INSTALL_KAI_SCHEDULER is not enabled.
+
+Add to your .env file:
+  TILT_INSTALL_KAI_SCHEDULER=true
+  TILT_INSTALL_GROVE_OPERATOR=true
+""")
+    namespace_create("grove-system")
+    # Note: topologyAwareScheduling is disabled due to missing ClusterTopology CRD in v0.1.0-alpha.5
+    helm_resource("grove-operator",
+                  chart="oci://ghcr.io/ai-dynamo/grove/grove-charts",
+                  flags=["--version=v" + GROVE_OPERATOR_VERSION],
+                  namespace="grove-system")
+
+# ------------ Flannel CNI (Optional - for kubeadm clusters) ------------ #
+
+if TILT_INSTALL_FLANNEL:
+    print("Installing Flannel CNI")
+    local_resource('flannel-cni',
+        cmd='kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml',
+        labels=["networking"])
+
+# ------------ NVIDIA Network Operator (Optional - for RDMA support) ------------ #
+
+if TILT_INSTALL_NETWORK_OPERATOR:
+    print("Installing NVIDIA Network Operator v" + NETWORK_OPERATOR_VERSION)
+
+    if not is_valid_ngc_key(DYNAMO_NGC_API_KEY):
+        fail("DYNAMO_NGC_API_KEY (or NGC_API_KEY) must be set in .env to install NVIDIA Network Operator (images hosted on nvcr.io)")
+
+    namespace_create("nvidia-network-operator")
+    install_ngc_secrets_to_namespace("nvidia-network-operator", DYNAMO_NGC_API_KEY)
+
+    helm_remote("network-operator", namespace="nvidia-network-operator",
+                repo_url="https://helm.ngc.nvidia.com/nvidia",
+                version=NETWORK_OPERATOR_VERSION,
+                set=[
+                    "deployCR=false",  # We deploy NicClusterPolicy separately
+                    "operator.resources.limits.cpu=500m",
+                    "operator.resources.limits.memory=512Mi",
+                ])
+
+    k8s_yaml('../kubeadm/manifests/nic-cluster-policy.yaml')
+
+    print("  Network Operator installed - NicClusterPolicy will configure RDMA shared device plugin")
+
+# ------------ Print Info ------------ #
+backend_info = "vLLM" if USE_REAL_VLLM else "simulator"
+print("""
+🚀 Token Factory Local Infrastructure:
+--------------------------------------
+Backend:               %s
+LiteLLM API:           http://localhost:4000
+Auth Service:          http://localhost:8080
+Backend:               http://localhost:8000
+Redis:                 http://localhost:6379
+
+Test with:
+  curl http://localhost:4000/v1/chat/completions \\
+    -H "Content-Type: application/json" \\
+    -H "Authorization: Bearer sk-test-key" \\
+    -d '{"model":"nvidia/Qwen3-8B-NVFP4","messages":[{"role":"user","content":"Hi"}]}'
+""" % backend_info)

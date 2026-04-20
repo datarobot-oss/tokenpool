@@ -1,0 +1,352 @@
+{{- if .Values.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    {{- if .Values.keep }}
+    "helm.sh/resource-policy": keep
+    {{- end }}
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: tokenpools.tokens.datarobot.com
+spec:
+  group: tokens.datarobot.com
+  names:
+    kind: TokenPool
+    listKind: TokenPoolList
+    plural: tokenpools
+    singular: tokenpool
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - description: Pool type (local or external)
+      jsonPath: .metadata.annotations.tokens\.datarobot\.com/pool-type
+      name: Type
+      type: string
+    - description: The AI model served by this TokenPool
+      jsonPath: .spec.model
+      name: Model
+      type: string
+    - description: Model vendor/creator
+      jsonPath: .metadata.annotations.tokens\.datarobot\.com/vendor
+      name: Vendor
+      type: string
+    - description: Model release date from HuggingFace
+      jsonPath: .metadata.annotations.tokens\.datarobot\.com/model-release-date
+      name: Release
+      type: string
+    - description: Current tokens per second capacity
+      jsonPath: .status.currentCapacity.tokensPerSecond
+      name: TPS
+      type: integer
+    - description: Current KV cache capacity in GiB
+      jsonPath: .status.currentCapacity.kvCacheGiB
+      name: KV-GiB
+      type: integer
+    - description: Current concurrency slots
+      jsonPath: .status.currentCapacity.concurrencySlots
+      name: Conc
+      type: integer
+    - description: Default P99 latency target in ms
+      jsonPath: .status.defaultSLOTargetMs
+      name: SLO
+      type: integer
+    - description: Whether autoscaling is enabled
+      jsonPath: .spec.autoscale
+      name: Autoscale
+      priority: 1
+      type: string
+    - description: Backend deployment reference
+      jsonPath: .spec.backendRef.name
+      name: Backend
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      priority: 1
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: TokenPool is the Schema for the tokenpools API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: TokenPoolSpec defines the desired state of TokenPool
+            properties:
+              autoscale:
+                default: false
+                description: |-
+                  Autoscale enables automatic scaling of the backend resource to match desired capacity
+                  Only applies when BackendRef.Kind is "Deployment"
+                type: boolean
+              backendRef:
+                description: |-
+                  BackendRef references a Kubernetes backend resource (Deployment or DynamoGraphDeployment).
+                  Mutually exclusive with Gateway.
+                properties:
+                  apiVersion:
+                    description: APIVersion of the referenced resource
+                    type: string
+                  kind:
+                    description: Kind of the referenced resource
+                    type: string
+                  name:
+                    description: Name of the referenced resource
+                    type: string
+                type: object
+              capacity:
+                description: |-
+                  Static capacity for gateway-backed pools.
+                  Required when gateway is set. Represents provider rate limits, not measured hardware throughput.
+                properties:
+                  concurrencySlots:
+                    description: Maximum concurrent requests to the provider
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  defaultSLOTargetMs:
+                    description: Expected P99 latency in milliseconds
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: Aggregate token throughput from the provider (org
+                      rate limit)
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - concurrencySlots
+                - tokensPerSecond
+                type: object
+              gateway:
+                description: |-
+                  References an external model provider via the DataRobot LLM Gateway.
+                  Mutually exclusive with backendRef.
+                properties:
+                  endpoint:
+                    description: Base URL of the DataRobot LLM Gateway
+                    type: string
+                  providers:
+                    description: |-
+                      Upstream provider routes for this model. Each entry becomes a separate
+                      LiteLLM deployment in the same model group, enabling load-balanced
+                      routing with per-provider rate limits. When empty, a single deployment
+                      is registered using spec.model as the upstream model ID.
+                    items:
+                      properties:
+                        model:
+                          description: Provider-specific model ID from the DR LLM Gateway
+                            catalog
+                          type: string
+                        requestsPerMinute:
+                          description: Provider's org-level request rate limit (for
+                            LiteLLM routing)
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        tokensPerMinute:
+                          description: Provider's org-level token throughput limit
+                            (for LiteLLM routing)
+                          format: int32
+                          minimum: 0
+                          type: integer
+                      required:
+                      - model
+                      type: object
+                    type: array
+                  secretRef:
+                    description: Reference to the Secret containing the DR API token
+                    properties:
+                      key:
+                        description: Key within the Secret
+                        type: string
+                      name:
+                        description: Name of the Secret
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - endpoint
+                - secretRef
+                type: object
+              minReplicas:
+                description: |-
+                  MinReplicas specifies the minimum number of backend replicas.
+                  When set to 0, enables scale-to-zero when there is no active demand.
+                  When unset (nil), defaults to 1 for backward compatibility.
+                format: int32
+                minimum: 0
+                type: integer
+              model:
+                description: Model specifies the AI model to be served
+                type: string
+            required:
+            - autoscale
+            type: object
+          status:
+            description: TokenPoolStatus defines the observed state of TokenPool
+            properties:
+              availableForSpot:
+                description: |-
+                  AvailableForSpot is CurrentCapacity minus GuaranteedCapacity.
+                  Represents headroom available for spot workloads.
+                properties:
+                  concurrencySlots:
+                    description: ConcurrencySlots defines the number of concurrent
+                      request slots
+                    format: int32
+                    type: integer
+                  kvCacheGiB:
+                    description: KvCacheGiB defines the KV cache size in GiB
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: TokensPerSecond defines the token processing rate
+                    format: int32
+                    type: integer
+                required:
+                - concurrencySlots
+                - kvCacheGiB
+                - tokensPerSecond
+                type: object
+              currentCapacity:
+                description: CurrentCapacity reflects the actual current capacity
+                  from the backend
+                properties:
+                  concurrencySlots:
+                    description: ConcurrencySlots defines the number of concurrent
+                      request slots
+                    format: int32
+                    type: integer
+                  kvCacheGiB:
+                    description: KvCacheGiB defines the KV cache size in GiB
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: TokensPerSecond defines the token processing rate
+                    format: int32
+                    type: integer
+                required:
+                - concurrencySlots
+                - kvCacheGiB
+                - tokensPerSecond
+                type: object
+              defaultSLOTargetMs:
+                description: |-
+                  DefaultSLOTargetMs is the default P99 latency target in milliseconds
+                  for the pool, taken as the maximum across all ready backend replicas.
+                  Individual entitlements may specify tighter SLO targets.
+                format: int32
+                type: integer
+              desiredCapacity:
+                description: DesiredCapacity reflects the capacity calculated from
+                  entitlement demand
+                properties:
+                  concurrencySlots:
+                    description: ConcurrencySlots defines the number of concurrent
+                      request slots
+                    format: int32
+                    type: integer
+                  kvCacheGiB:
+                    description: KvCacheGiB defines the KV cache size in GiB
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: TokensPerSecond defines the token processing rate
+                    format: int32
+                    type: integer
+                required:
+                - concurrencySlots
+                - kvCacheGiB
+                - tokensPerSecond
+                type: object
+              guaranteedCapacity:
+                description: |-
+                  GuaranteedCapacity is the sum of all bound guaranteed entitlement baselines.
+                  This capacity is reserved and will not be throttled.
+                properties:
+                  concurrencySlots:
+                    description: ConcurrencySlots defines the number of concurrent
+                      request slots
+                    format: int32
+                    type: integer
+                  kvCacheGiB:
+                    description: KvCacheGiB defines the KV cache size in GiB
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: TokensPerSecond defines the token processing rate
+                    format: int32
+                    type: integer
+                required:
+                - concurrencySlots
+                - kvCacheGiB
+                - tokensPerSecond
+                type: object
+              shape:
+                description: Shape describes the current deployment shape
+                properties:
+                  computedBy:
+                    description: ComputedBy indicates what computed this shape
+                    type: string
+                  numWorkers:
+                    description: NumWorkers indicates the number of worker instances
+                    format: int32
+                    type: integer
+                type: object
+              spotCapacity:
+                description: |-
+                  SpotCapacity is the sum of all bound spot entitlement baselines.
+                  This capacity is opportunistic and may be throttled under contention.
+                properties:
+                  concurrencySlots:
+                    description: ConcurrencySlots defines the number of concurrent
+                      request slots
+                    format: int32
+                    type: integer
+                  kvCacheGiB:
+                    description: KvCacheGiB defines the KV cache size in GiB
+                    format: int32
+                    type: integer
+                  tokensPerSecond:
+                    description: TokensPerSecond defines the token processing rate
+                    format: int32
+                    type: integer
+                required:
+                - concurrencySlots
+                - kvCacheGiB
+                - tokensPerSecond
+                type: object
+            required:
+            - availableForSpot
+            - currentCapacity
+            - defaultSLOTargetMs
+            - desiredCapacity
+            - guaranteedCapacity
+            - spotCapacity
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

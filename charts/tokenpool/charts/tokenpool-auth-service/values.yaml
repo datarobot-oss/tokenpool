@@ -1,0 +1,58 @@
+replicaCount: 1
+
+image:
+  registry: localhost:5000
+  repository: tokenpool-auth-service
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+
+## Enable the Redis-backed counter store for multi-replica deployments. Leave
+## empty to use the in-process store (single replica only).
+redisURL: ""
+
+## Restrict the TokenEntitlement watch to a single namespace. Empty = all.
+watchNamespace: ""
+
+defaultConcurrency: 4
+spotRetryAfter: "1s"
+maxAuthLatencyMs: 100
+apiKeyBindingTTL: "24h"
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits:   { cpu: 500m, memory: 256Mi }
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations: {}
+commonLabels: {}

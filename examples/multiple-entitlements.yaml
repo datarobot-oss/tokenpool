@@ -1,0 +1,78 @@
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: tenant-a-entitlement
+  namespace: default
+spec:
+  tenantId: "tenant-a"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 300
+  resources:
+    tokensPerSecond: 300
+    kvCacheGiB: 3
+    concurrency: 8
+  leaseInterval:
+    startTime: "2024-12-16T09:00:00Z"
+    endTime: "2024-12-16T20:00:00Z"
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: tenant-b-entitlement
+  namespace: default
+spec:
+  tenantId: "tenant-b"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: spot
+  resources:
+    tokensPerSecond: 200
+    kvCacheGiB: 2
+    concurrency: 4
+  leaseInterval:
+    startTime: "2024-12-16T10:00:00Z"
+    endTime: "2024-12-16T18:00:00Z"
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: tenant-c-entitlement
+  namespace: production
+spec:
+  tenantId: "tenant-c"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 200
+  resources:
+    tokensPerSecond: 400
+    kvCacheGiB: 4
+    concurrency: 10
+  leaseInterval:
+    startTime: "2024-12-16T08:00:00Z"
+    endTime: "2024-12-16T22:00:00Z"
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: TokenEntitlement
+metadata:
+  name: expired-entitlement
+  namespace: default
+spec:
+  tenantId: "tenant-old"
+  poolRef:
+    name: "qwen3-8b"
+  qos:
+    serviceClass: guaranteed
+    sloTargetMs: 500
+  resources:
+    tokensPerSecond: 1000
+    kvCacheGiB: 8
+    concurrency: 20
+  leaseInterval:
+    startTime: "2024-12-15T08:00:00Z"
+    endTime: "2024-12-15T18:00:00Z"

@@ -1,0 +1,32 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: token-factory-cluster
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # LiteLLM API (NodePort)
+      - containerPort: 30400
+        hostPort: 4000
+        protocol: TCP
+      # Prometheus (NodePort)
+      - containerPort: 30090
+        hostPort: 9090
+        protocol: TCP
+    extraMounts:
+      - hostPath: /var/run/docker.sock
+        containerPath: /var/run/docker.sock
+  - role: worker
+    extraMounts:
+      - hostPath: /var/run/docker.sock
+        containerPath: /var/run/docker.sock
+{{- range $gpu := until numGPUs }}
+  - role: worker
+    labels:
+      nvidia.com/gpu.worker: "true"
+    extraMounts:
+      # Inject NVIDIA GPUs using nvidia-container-runtime.
+      # Requires `accept-nvidia-visible-devices-as-volume-mounts = true` in
+      # `/etc/nvidia-container-runtime/config.toml`
+      - hostPath: /dev/null
+        containerPath: /var/run/nvidia-container-devices/{{ $gpu }}
+{{- end }}

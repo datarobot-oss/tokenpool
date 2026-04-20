@@ -1,0 +1,80 @@
+# InferenceWorkload Example
+#
+# This CRD provides the simplest way to deploy token-consuming applications.
+# It automatically:
+# - Creates lease cliques for token entitlements
+# - Configures virtual node scheduling
+# - Injects API keys as environment variables
+# - Handles startup ordering (leases bind before app starts)
+#
+# Compare to grove-implicit-entitlement-example.yaml (~130 lines):
+# - No ServiceAccount, Role, RoleBinding needed
+# - No init container with shell scripting
+# - No RBAC configuration
+# - Just declare what you need
+
+---
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: InferenceWorkload
+metadata:
+  name: ai-service
+spec:
+  # Token entitlements - one per model/pool you want to consume
+  tokens:
+    - name: llm
+      pool: qwen3-8b
+      apiKeyEnvVar: OPENAI_API_KEY
+      tokensPerSecond: 50
+      kvCacheGiB: 2
+      concurrency: 4
+      serviceClass: guaranteed
+
+  # Application workload
+  workload:
+    replicas: 2
+    containers:
+      - name: app
+        image: busybox:1.36
+        command: ["sh", "-c"]
+        args:
+          - |
+            echo "API Key: $OPENAI_API_KEY"
+            echo "Gateway: $TOKEN_FACTORY_GATEWAY_URL"
+            sleep infinity
+        resources:
+          requests:
+            cpu: "10m"
+            memory: "32Mi"
+
+---
+# Multi-model example: RAG pipeline with LLM and embedder
+apiVersion: tokens.datarobot.com/v1alpha1
+kind: InferenceWorkload
+metadata:
+  name: rag-pipeline
+spec:
+  tokens:
+    - name: llm
+      pool: qwen3-8b
+      apiKeyEnvVar: LLM_API_KEY
+      tokensPerSecond: 100
+      serviceClass: guaranteed
+
+    - name: embedder
+      pool: bge-large-en  # Assumes this pool exists
+      apiKeyEnvVar: EMBEDDER_API_KEY
+      tokensPerSecond: 200
+      serviceClass: spot
+
+  workload:
+    replicas: 3
+    containers:
+      - name: rag
+        image: busybox:1.36
+        command: ["sh", "-c"]
+        args:
+          - |
+            echo "LLM Key: $LLM_API_KEY"
+            echo "Embedder Key: $EMBEDDER_API_KEY"
+            echo "Gateway: $TOKEN_FACTORY_GATEWAY_URL"
+            sleep infinity

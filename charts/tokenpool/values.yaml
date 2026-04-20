@@ -1,0 +1,118 @@
+## Umbrella values for the tokenpool community distribution.
+##
+## Each subchart reads its own section below. Fields that apply to every
+## component live under `global`. Anything not set falls back to the
+## subchart's own defaults in its `values.yaml`.
+
+global:
+  ## Shared image registry. Override in one place to retag every component.
+  imageRegistry: "localhost:5000"
+  imagePullSecrets: []
+  podAnnotations: {}
+  commonLabels: {}
+
+## ---- CRDs ---------------------------------------------------------------
+
+tokenpool-crds:
+  ## Install CRDs as part of this release. Disable if you manage CRDs out-of-band
+  ## (common in multi-tenant clusters where only a platform team may install CRDs).
+  install: true
+  ## Leave CRDs in place on `helm uninstall` so that existing custom resources
+  ## are not cascade-deleted.
+  keep: true
+
+## ---- Controller manager -------------------------------------------------
+
+tokenpool-controller:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: tokenpool-controller
+    tag: ""            # defaults to .Chart.AppVersion
+    pullPolicy: IfNotPresent
+  leaderElect: true
+  ## Optional Redis URL for cross-replica runtime state sync. Leave empty for
+  ## single-replica deployments.
+  redisURL: ""
+  resources:
+    requests: { cpu: 10m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+  podAnnotations: {}
+
+## ---- Auth service -------------------------------------------------------
+
+tokenpool-auth-service:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: tokenpool-auth-service
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  ## Set `redisURL` to enable multi-replica counter sharing. Without Redis,
+  ## the service uses an in-process store (single-replica only).
+  redisURL: ""
+  watchNamespace: ""     # empty = all namespaces
+  defaultConcurrency: 4
+  spotRetryAfter: "1s"
+  maxAuthLatencyMs: 100
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+## ---- Virtual node provider ---------------------------------------------
+
+tokenpool-virtual-node-provider:
+  enabled: true
+  ## Virtual nodes live in kube-system by convention. Override if your cluster
+  ## restricts the kube-system namespace to critical components.
+  namespaceOverride: kube-system
+  replicaCount: 1
+  image:
+    repository: tokenpool-virtual-node-provider
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 100m, memory: 128Mi }
+  ## Tolerate any taint so the provider can reconcile across all node pools.
+  tolerations:
+    - operator: Exists
+      effect: NoSchedule
+    - operator: Exists
+      effect: NoExecute
+  nodeSelector:
+    kubernetes.io/os: linux
+  affinity: {}
+  podAnnotations: {}
+
+## ---- LiteLLM config manager --------------------------------------------
+
+tokenpool-litellm-config-manager:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: tokenpool-litellm-config-manager
+    tag: ""
+    pullPolicy: IfNotPresent
+  ## Name of the ConfigMap this component writes model registrations into.
+  ## The LiteLLM gateway is expected to mount this ConfigMap at its config path.
+  configMapName: litellm-proxy-config
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 200m, memory: 256Mi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+  podAnnotations: {}
